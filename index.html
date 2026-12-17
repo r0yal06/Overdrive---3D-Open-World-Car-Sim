@@ -1933,7 +1933,7 @@ function populateParkedCars(){
 /* ============================ VEHICLE PHYSICS ============================ */
 class CarPhysics {
   constructor(def, custom){
-    this.def=def; this.custom=custom;
+    this.def=def; this.custom=custom||{upgrades:{}};
     this.x=0; this.z=0; this.y=0; this.yaw=0;
     this.vx=0; this.vz=0; this.omega=0;
     this.steer=0; this.throttle=0; this.brake=0; this.handbrake=false;
@@ -1975,7 +1975,8 @@ class CarPhysics {
     // steering
     const steerLimit=def.steerMax*(0.28+0.72/(1+speed*0.045));
     const steerTarget=input.steer*steerLimit;
-    const steerRate=def.steerSpeed*(1+0.05*(this.custom.upgrades.suspension||0));
+    const upgrades=this.custom.upgrades||{};
+    const steerRate=def.steerSpeed*(1+0.05*(upgrades.suspension||0));
     this.steer += clamp(steerTarget-this.steer, -steerRate*dt, steerRate*dt);
     // gearbox
     if(def.gears>1){
@@ -2021,9 +2022,15 @@ class CarPhysics {
       driveForce=throttle*Math.min(torqueForce*boostMul,powerForce)*dmgFactor;
       if(this.gear===-1) driveForce=-throttle*Math.min(st.torque*3.2*def.finalDrive*0.92/def.wheelRadius, 6500)*0.5;
     }
-    // traction limit: tires can only put down as much force as grip allows
+    // Axle loads include longitudinal weight transfer. Only driven axles
+    // contribute to the available launch traction (FWD / RWD / AWD).
     const Wt=def.mass*g;
-    const tractionMax=mu*Wt*(def.drive==='awd'?0.95:0.6)*(boostOn?1.1:1);
+    const L=Math.max(0.1,def.wheelbase), a=L*0.47, b=L*0.53;
+    const transfer=clamp(-this.ax*def.mass*0.45/L, -0.32*Wt, 0.32*Wt);
+    const Fzf=Math.max(0.1*Wt, Wt*b/L+transfer);
+    const Fzr=Math.max(0.1*Wt, Wt*a/L-transfer);
+    const drivenLoad=def.drive==='awd' ? Wt*0.95 : (def.drive==='fwd' ? Fzf : Fzr);
+    const tractionMax=mu*drivenLoad*(boostOn?1.1:1);
     if(driveForce>tractionMax) driveForce=tractionMax; else if(driveForce<-tractionMax) driveForce=-tractionMax;
     const cda=(st.power*0.82)/(0.5*1.2*Math.pow(def.topSpeed,3));
     const dragF=0.5*1.2*cda*fwd*Math.abs(fwd);
@@ -2033,14 +2040,10 @@ class CarPhysics {
     if(brake>0.01 && Math.abs(fwd)>0.4) brakeF=Math.min(brake*st.brake, maxBrake)*Math.sign(fwd);
     let handF=0;
     if(input.handbrake && Math.abs(fwd)>0.4) handF=Math.min(0.42*st.brake, maxBrake*0.85)*Math.sign(fwd);
-    // tire model
-    const L=def.wheelbase, a=L*0.47, b=L*0.53;
+    // Tire model
     const fx=-Math.sin(this.yaw), fz=-Math.cos(this.yaw);
     const lx=-Math.cos(this.yaw), lz=Math.sin(this.yaw);
     const vf=this.vx*fx+this.vz*fz, vl=this.vx*lx+this.vz*lz;
-    const W=def.mass*g;
-    const transfer=clamp(-this.ax*def.mass*0.45/L, -0.32*W, 0.32*W);
-    const Fzf=Math.max(0.1*W, W*b/L+transfer), Fzr=Math.max(0.1*W, W*a/L-transfer);
     const absV=Math.max(Math.abs(vf),1.6);
     const alphaF=Math.atan2(vl+this.omega*a, absV) - this.steer*(vf>=0?1:-1);
     const alphaR=Math.atan2(vl-this.omega*b, absV);
@@ -2085,6 +2088,7 @@ class CarPhysics {
 /* ---------- player ---------- */
 const player = { phys:null, mesh:null, def:null, custom:null, headlight:null, headTarget:null };
 function spawnPlayerCar(){
+  playerPhysicsAccumulator=0;
   if(player.mesh){ scene.remove(player.mesh.group); disposeCarMesh(player.mesh); player.mesh=null; }
   const cs=currentCarState(); const def=VEHICLE_BY_ID[cs.id];
   player.def=def; player.custom=cs;
@@ -2169,6 +2173,9 @@ function resolveTrafficCollisions(p){
     }
   }
 }
+let playerPhysicsAccumulator=0;
+const PLAYER_PHYSICS_STEP=1/60;
+const PLAYER_PHYSICS_MAX_STEPS=6;
 function updatePlayer(dt){
   const p=player.phys; if(!p) return;
   const input={
@@ -2181,11 +2188,18 @@ function updatePlayer(dt){
     shiftDown:Input.wasPressed('shiftDown')
   };
   const envR={ wet:env.wet, fuelEnabled:save.settings.fuel, transmission:save.settings.transmission };
-  const steps=2, h=dt/steps;
-  for(let i=0;i<steps;i++){
-    p.step(h, input, envR);
+  playerPhysicsAccumulator=Math.min(
+    playerPhysicsAccumulator+dt,
+    PLAYER_PHYSICS_STEP*PLAYER_PHYSICS_MAX_STEPS
+  );
+  let steps=0;
+  while(playerPhysicsAccumulator+1e-8>=PLAYER_PHYSICS_STEP && steps<PLAYER_PHYSICS_MAX_STEPS){
+    const stepInput=steps===0 ? input : {...input,shiftUp:false,shiftDown:false};
+    p.step(PLAYER_PHYSICS_STEP, stepInput, envR);
     resolveStaticCollisions(p);
     resolveTrafficCollisions(p);
+    playerPhysicsAccumulator-=PLAYER_PHYSICS_STEP;
+    steps++;
   }
   syncPlayerMesh(dt);
   // stats
@@ -3676,6 +3690,7 @@ async function init(){
 }
 
 function teleport(x,z,yaw){
+  playerPhysicsAccumulator=0;
   const p=player.phys; yaw=yaw||0;
   p.x=x; p.z=z; p.yaw=yaw; p.vx=0; p.vz=0; p.omega=0; p.steer=0; p.gear=1; p.shiftTimer=0; p.reverseTimer=0; p.y=groundY(x,z);
   cam.pos.set(x+Math.sin(yaw)*7, p.y+2.6, z+Math.cos(yaw)*7); cam.look.set(x, p.y+1, z);
