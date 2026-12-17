@@ -539,8 +539,12 @@ function loadSave(){
     save = mergeSave(defaultSave(), data);
     // sanitize
     save.credits = Math.max(0, Number(save.credits)||0);
-    if(!Array.isArray(save.owned) || save.owned.length===0) save.owned = [defaultCarState('aero')];
-    save.owned = save.owned.filter(c => c && typeof c.id === 'string').map(c => mergeSave(defaultCarState(c.id), c));
+    if(!Array.isArray(save.owned)) save.owned = [];
+    // Ignore unknown vehicle IDs so corrupted or edited saves cannot create an invalid player car.
+    save.owned = save.owned
+      .filter(c => c && typeof c.id === 'string' && VEHICLE_BY_ID[c.id])
+      .map(c => mergeSave(defaultCarState(c.id), c));
+    if(save.owned.length===0) save.owned = [defaultCarState('aero')];
     if(!save.owned.find(c=>c.id===save.selected)) save.selected = save.owned[0].id;
     if(!Array.isArray(save.stats.discovered)) save.stats.discovered = [];
     if(!Array.isArray(save.stats.milestones)) save.stats.milestones = [];
