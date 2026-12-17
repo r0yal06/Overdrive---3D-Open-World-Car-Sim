@@ -90,7 +90,7 @@ input,select{font-family:inherit}
 #hudTop{position:absolute;top:20px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;width:460px}
 #activityHud{width:100%;padding:10px 16px;background:rgba(8,10,14,.78);border:1px solid var(--line);border-top:2px solid var(--amber);backdrop-filter:blur(6px);text-align:center}
 #actName{font-size:12px;letter-spacing:2.6px;color:var(--amber);text-transform:uppercase;font-weight:700}
-#actInfo{font-size:19px;font-weight:700;letter-spacing:1.5px;margin-top:3px}
+#actInfo{font-size:16px;font-weight:700;letter-spacing:1px;margin-top:3px}
 #actBar{height:3px;background:rgba(255,255,255,.1);margin-top:8px;overflow:hidden}
 #actBar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,var(--amber2),var(--amber))}
 #hudRight{position:absolute;right:22px;top:22px;display:flex;gap:8px;align-items:center}
@@ -2660,7 +2660,8 @@ function makeRaceAI(route, lane, startOffset, targetSpeed, color){
   const def=pick([VEHICLE_BY_ID.aero, VEHICLE_BY_ID.kaze, VEHICLE_BY_ID.vanguard]);
   const cs=defaultCarState(def.id); cs.paint='#'+color.toString(16).padStart(6,'0'); cs.spoiler=2;
   const mesh=buildCarMesh(def, cs, {simple:true}).group; scene.add(mesh);
-  return { loop, s:4+startOffset*7, speed:0, mesh, finished:false, finishTime:0, progress:4+startOffset*7, def, x:undefined, z:undefined };
+  const startS=18+startOffset*12;
+  return { loop, s:startS, speed:0, mesh, finished:false, finishTime:0, progress:startS, def, x:undefined, z:undefined };
 }
 function clearRaceAI(ev){
   if(!ev || !ev.ai) return;
@@ -2684,11 +2685,17 @@ function startActivity(id){
   }
   const ev={ id, act, timer:0, timeLeft:0, checkpoints:[], index:0, score:0, stage:0, maxSpeed:0, driftTime:0, ai:[], pos:1, resultStats:[], playerFinished:false, playerFinishTime:0, finishWait:0 };
   if(id==='street_race'){
-    ev.checkpoints=[{x:480,z:0,r:24},{x:480,z:480,r:24},{x:-480,z:480,r:24},{x:-480,z:-480,r:24},{x:0,z:-480,r:24},{x:0,z:0,r:28}];
-    // Checkpoint fractions follow their actual distance along the race route, not equal-sized sixths.
-    ev.checkpointProgress=[0.125,0.25,0.5,0.75,0.875,1];
-    const route=[[0,0],[160,0],[320,0],[480,0],[480,160],[480,320],[480,480],[320,480],[160,480],[0,480],[-160,480],[-320,480],[-480,480],[-480,320],[-480,160],[-480,0],[-480,-160],[-480,-320],[-480,-480],[-320,-480],[-160,-480],[0,-480],[0,-320],[0,-160],[0,0]];
-    ev.ai=[makeRaceAI(route, 0, 0, 27, 0x2f6fb5), makeRaceAI(route, 0, 1, 25.5, 0xd4a017)];
+    ev.checkpoints=[{x:480,z:0,r:34},{x:480,z:480,r:34},{x:-480,z:480,r:34},{x:-480,z:-480,r:34},{x:0,z:-480,r:34},{x:0,z:0,r:36}];
+    const route=[[0,0],[160,0],[320,0],[480,0],[480,160],[480,320],[480,480],[320,480],[160,480],[0,480],[-160,480],[-320,480],[-480,480],[-480,320],[-480,160],[-480,0],[-480,-160],[-480,-320],[-480,-480],[-320,-480],[-160,-480],[0,-480],[0,-320],[0,-160]];
+    // Keep rivals in separate lanes and spaced ahead of the player at the grid start.
+    ev.ai=[makeRaceAI(route, -3.4, 0, 27, 0x2f6fb5), makeRaceAI(route, 3.4, 1, 25.5, 0xd4a017)];
+    // Derive race standings from the same sampled spline used by the AI drivers.
+    ev.checkpointProgress=ev.checkpoints.map(cp=>{
+      let best=Infinity, progress=0;
+      for(const sm of ev.ai[0].loop.samples){ const d=dist2(sm.x,sm.z,cp.x,cp.z); if(d<best){best=d;progress=sm.s;} }
+      return progress/ev.ai[0].loop.length;
+    });
+    ev.lastPlayerX=p.x; ev.lastPlayerZ=p.z;
   } else if(id==='time_trial'){
     ev.checkpoints=[{x:1255,z:1000,r:20},{x:1250,z:650,r:20},{x:1260,z:300,r:20},{x:1260,z:0,r:22},{x:700,z:0,r:24}];
     ev.timeLeft=85;
@@ -2756,10 +2763,20 @@ function updateEvent(dt){
   if(ev.id==='street_race'){
     updateRaceAI(dt);
     const cp=ev.checkpoints[ev.index];
-    if(cp && dist2(p.x,p.z,cp.x,cp.z)<cp.r*cp.r){
-      ev.index++; audio.uiBig();
-      if(ev.index>=ev.checkpoints.length){ finishRace(); return; }
-      toast('Checkpoint <b>'+ev.index+' / '+ev.checkpoints.length+'</b>');
+    if(cp){
+      const prevX=Number.isFinite(ev.lastPlayerX)?ev.lastPlayerX:p.x;
+      const prevZ=Number.isFinite(ev.lastPlayerZ)?ev.lastPlayerZ:p.z;
+      const sx=p.x-prevX, sz=p.z-prevZ;
+      const segLen2=sx*sx+sz*sz;
+      const t=segLen2>1e-8?clamp(((cp.x-prevX)*sx+(cp.z-prevZ)*sz)/segLen2,0,1):0;
+      const nearX=prevX+sx*t, nearZ=prevZ+sz*t;
+      const reached=dist2(p.x,p.z,cp.x,cp.z)<cp.r*cp.r || dist2(nearX,nearZ,cp.x,cp.z)<cp.r*cp.r;
+      ev.lastPlayerX=p.x; ev.lastPlayerZ=p.z;
+      if(reached){
+        ev.index++; audio.uiBig();
+        if(ev.index>=ev.checkpoints.length){ finishRace(); return; }
+        toast('Checkpoint <b>'+ev.index+' / '+ev.checkpoints.length+'</b>');
+      }
     }
     let pos=1;
     const playerProgress=ev.playerFinished ? 1 : (ev.index>0 ? ev.checkpointProgress[ev.index-1] : 0);
@@ -3172,7 +3189,22 @@ function updateActivityHUD(){
     hud.classList.remove('hidden');
     name.textContent=ev.act.name;
     let txt='', frac=1;
-    if(ev.id==='street_race'){ txt='CHECKPOINT '+(ev.index+1)+' / '+ev.checkpoints.length+'  ·  POS '+ev.pos+' / 3  ·  '+fmtTime(ev.timer); frac=ev.index/ev.checkpoints.length; }
+    if(ev.id==='street_race'){
+      const cp=ev.checkpoints[ev.index];
+      let nav='';
+      if(cp && player.phys){
+        const dx=cp.x-player.phys.x, dz=cp.z-player.phys.z;
+        const bearing=Math.atan2(-dx,-dz);
+        let rel=bearing-player.phys.yaw;
+        while(rel>Math.PI) rel-=Math.PI*2;
+        while(rel<-Math.PI) rel+=Math.PI*2;
+        const arrows=['↑','↖','←','↙','↓','↘','→','↗'];
+        const arrow=arrows[((Math.round(rel/(Math.PI/4))%8)+8)%8];
+        nav=' · '+Math.round(Math.hypot(dx,dz))+'m '+arrow;
+      }
+      txt='CP '+(ev.index+1)+'/'+ev.checkpoints.length+nav+'  ·  POS '+ev.pos+'/3  ·  '+fmtTime(ev.timer);
+      frac=ev.index/ev.checkpoints.length;
+    }
     else if(ev.id==='time_trial' || ev.id==='mountain'){ txt='CHECKPOINT '+(ev.index+1)+' / '+ev.checkpoints.length+'  ·  '+fmtTime(ev.timeLeft)+' LEFT'; frac=clamp(ev.timeLeft/ (ev.id==='time_trial'?85:120),0,1); }
     else if(ev.id==='drift'){ txt='SCORE '+fmtNum(ev.score)+'  ·  '+fmtTime(ev.timeLeft)+' LEFT'; frac=ev.timeLeft/45; }
     else if(ev.id==='speed'){ txt='MAX '+Math.round(ev.maxSpeed)+' KM/H  ·  TARGET '+ev.goalKmh+'  ·  '+fmtTime(ev.timeLeft); frac=clamp(ev.maxSpeed/ev.goalKmh,0,1); }
