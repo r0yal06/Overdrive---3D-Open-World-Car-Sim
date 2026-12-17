@@ -2656,7 +2656,7 @@ function makeRaceAI(route, lane, startOffset, targetSpeed, color){
   const def=pick([VEHICLE_BY_ID.aero, VEHICLE_BY_ID.kaze, VEHICLE_BY_ID.vanguard]);
   const cs=defaultCarState(def.id); cs.paint='#'+color.toString(16).padStart(6,'0'); cs.spoiler=2;
   const mesh=buildCarMesh(def, cs, {simple:true}).group; scene.add(mesh);
-  return { loop, s:(total-9-startOffset*7)%total, speed:0, mesh, finished:false, finishTime:0, progress:0, def, x:undefined, z:undefined };
+  return { loop, s:4+startOffset*7, speed:0, mesh, finished:false, finishTime:0, progress:4+startOffset*7, def, x:undefined, z:undefined };
 }
 function clearRaceAI(ev){
   if(!ev || !ev.ai) return;
@@ -2678,7 +2678,7 @@ function startActivity(id){
     const tx=sm.x+sm.nx*car.loop.lane, tz=sm.z+sm.nz*car.loop.lane;
     if(dist2(tx,tz,act.x,act.z) < 70*70){ car.s=(car.s + car.loop.length*0.07)%car.loop.length; car.stun=0; car.speed=car.loop.speed*0.5; }
   }
-  const ev={ id, act, timer:0, timeLeft:0, checkpoints:[], index:0, score:0, stage:0, maxSpeed:0, driftTime:0, ai:[], pos:1, resultStats:[] };
+  const ev={ id, act, timer:0, timeLeft:0, checkpoints:[], index:0, score:0, stage:0, maxSpeed:0, driftTime:0, ai:[], pos:1, resultStats:[], playerFinished:false, playerFinishTime:0, finishWait:0 };
   if(id==='street_race'){
     ev.checkpoints=[{x:480,z:0,r:24},{x:480,z:480,r:24},{x:-480,z:480,r:24},{x:-480,z:-480,r:24},{x:0,z:-480,r:24},{x:0,z:0,r:28}];
     const route=[[0,0],[160,0],[320,0],[480,0],[480,160],[480,320],[480,480],[320,480],[160,480],[0,480],[-160,480],[-320,480],[-480,480],[-480,320],[-480,160],[-480,0],[-480,-160],[-480,-320],[-480,-480],[-320,-480],[-160,-480],[0,-480],[0,-320],[0,-160],[0,0]];
@@ -2756,8 +2756,16 @@ function updateEvent(dt){
       toast('Checkpoint <b>'+ev.index+' / '+ev.checkpoints.length+'</b>');
     }
     let pos=1;
-    for(const ai of ev.ai){ if(ai.finished || ai.progress > ev.index*0.42) pos++; }
+    const playerProgress=ev.index/ev.checkpoints.length;
+    for(const ai of ev.ai){
+      const aiProgress=ai.progress/ai.loop.length;
+      if(ai.finished || aiProgress>playerProgress) pos++;
+    }
     ev.pos=pos;
+    if(ev.playerFinished){
+      ev.finishWait+=dt;
+      if(ev.ai.every(ai=>ai.finished) || ev.finishWait>=45){ finalizeRace(); return; }
+    }
   } else if(ev.id==='time_trial' || ev.id==='mountain'){
     const cp=ev.checkpoints[ev.index];
     if(cp && dist2(p.x,p.z,cp.x,cp.z)<cp.r*cp.r){
@@ -2782,9 +2790,20 @@ function updateEvent(dt){
   updateActivityHUD();
 }
 function finishRace(){
-  const ev=game.event; if(!ev) return;
+  const ev=game.event; if(!ev || ev.playerFinished) return;
+  ev.playerFinished=true;
+  ev.playerFinishTime=ev.timer;
+  ev.finishWait=0;
+  if(ev.ai.every(ai=>ai.finished)){ finalizeRace(); return; }
+  toast('Finish line crossed. Waiting for the other racers…');
+  updateActivityHUD();
+}
+function finalizeRace(){
+  const ev=game.event; if(!ev || !ev.playerFinished) return;
   let pos=1;
-  for(const ai of ev.ai){ if(ai.finished && ai.finishTime<=ev.timer) pos++; }
+  for(const ai of ev.ai){
+    if(ai.finished && ai.finishTime<=ev.playerFinishTime) pos++;
+  }
   ev.pos=pos;
   const reward = pos===1 ? 2500 : pos===2 ? 1300 : 700;
   save.stats.races++; if(pos===1) save.stats.racesWon++;
