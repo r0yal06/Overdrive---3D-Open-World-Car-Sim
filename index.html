@@ -2690,7 +2690,8 @@ function startActivity(id){
     // Keep rivals in separate lanes and spaced ahead of the player at the grid start.
     ev.ai=[makeRaceAI(route, -3.4, 0, 27, 0x2f6fb5), makeRaceAI(route, 3.4, 1, 25.5, 0xd4a017)];
     // Derive race standings from the same sampled spline used by the AI drivers.
-    ev.checkpointProgress=ev.checkpoints.map(cp=>{
+    ev.checkpointProgress=ev.checkpoints.map((cp,index)=>{
+      if(index===ev.checkpoints.length-1) return 1;
       let best=Infinity, progress=0;
       for(const sm of ev.ai[0].loop.samples){ const d=dist2(sm.x,sm.z,cp.x,cp.z); if(d<best){best=d;progress=sm.s;} }
       return progress/ev.ai[0].loop.length;
