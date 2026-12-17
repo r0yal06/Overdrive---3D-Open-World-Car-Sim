@@ -2685,6 +2685,8 @@ function startActivity(id){
   const ev={ id, act, timer:0, timeLeft:0, checkpoints:[], index:0, score:0, stage:0, maxSpeed:0, driftTime:0, ai:[], pos:1, resultStats:[], playerFinished:false, playerFinishTime:0, finishWait:0 };
   if(id==='street_race'){
     ev.checkpoints=[{x:480,z:0,r:24},{x:480,z:480,r:24},{x:-480,z:480,r:24},{x:-480,z:-480,r:24},{x:0,z:-480,r:24},{x:0,z:0,r:28}];
+    // Checkpoint fractions follow their actual distance along the race route, not equal-sized sixths.
+    ev.checkpointProgress=[0.125,0.25,0.5,0.75,0.875,1];
     const route=[[0,0],[160,0],[320,0],[480,0],[480,160],[480,320],[480,480],[320,480],[160,480],[0,480],[-160,480],[-320,480],[-480,480],[-480,320],[-480,160],[-480,0],[-480,-160],[-480,-320],[-480,-480],[-320,-480],[-160,-480],[0,-480],[0,-320],[0,-160],[0,0]];
     ev.ai=[makeRaceAI(route, 0, 0, 27, 0x2f6fb5), makeRaceAI(route, 0, 1, 25.5, 0xd4a017)];
   } else if(id==='time_trial'){
@@ -2760,7 +2762,7 @@ function updateEvent(dt){
       toast('Checkpoint <b>'+ev.index+' / '+ev.checkpoints.length+'</b>');
     }
     let pos=1;
-    const playerProgress=ev.index/ev.checkpoints.length;
+    const playerProgress=ev.playerFinished ? 1 : (ev.index>0 ? ev.checkpointProgress[ev.index-1] : 0);
     for(const ai of ev.ai){
       const aiProgress=ai.progress/ai.loop.length;
       if(ai.finished || aiProgress>playerProgress) pos++;
