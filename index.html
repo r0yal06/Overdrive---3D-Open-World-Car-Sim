@@ -539,8 +539,12 @@ function loadSave(){
     save = mergeSave(defaultSave(), data);
     // sanitize
     save.credits = Math.max(0, Number(save.credits)||0);
-    if(!Array.isArray(save.owned) || save.owned.length===0) save.owned = [defaultCarState('aero')];
-    save.owned = save.owned.filter(c => c && typeof c.id === 'string').map(c => mergeSave(defaultCarState(c.id), c));
+    if(!Array.isArray(save.owned)) save.owned = [];
+    // Ignore unknown vehicle IDs so corrupted or edited saves cannot create an invalid player car.
+    save.owned = save.owned
+      .filter(c => c && typeof c.id === 'string' && VEHICLE_BY_ID[c.id])
+      .map(c => mergeSave(defaultCarState(c.id), c));
+    if(save.owned.length===0) save.owned = [defaultCarState('aero')];
     if(!save.owned.find(c=>c.id===save.selected)) save.selected = save.owned[0].id;
     if(!Array.isArray(save.stats.discovered)) save.stats.discovered = [];
     if(!Array.isArray(save.stats.milestones)) save.stats.milestones = [];
@@ -1933,7 +1937,7 @@ function populateParkedCars(){
 /* ============================ VEHICLE PHYSICS ============================ */
 class CarPhysics {
   constructor(def, custom){
-    this.def=def; this.custom=custom;
+    this.def=def; this.custom=custom||{upgrades:{}};
     this.x=0; this.z=0; this.y=0; this.yaw=0;
     this.vx=0; this.vz=0; this.omega=0;
     this.steer=0; this.throttle=0; this.brake=0; this.handbrake=false;
@@ -1975,7 +1979,8 @@ class CarPhysics {
     // steering
     const steerLimit=def.steerMax*(0.28+0.72/(1+speed*0.045));
     const steerTarget=input.steer*steerLimit;
-    const steerRate=def.steerSpeed*(1+0.05*(this.custom.upgrades.suspension||0));
+    const upgrades=this.custom.upgrades||{};
+    const steerRate=def.steerSpeed*(1+0.05*(upgrades.suspension||0));
     this.steer += clamp(steerTarget-this.steer, -steerRate*dt, steerRate*dt);
     // gearbox
     if(def.gears>1){
@@ -2021,9 +2026,15 @@ class CarPhysics {
       driveForce=throttle*Math.min(torqueForce*boostMul,powerForce)*dmgFactor;
       if(this.gear===-1) driveForce=-throttle*Math.min(st.torque*3.2*def.finalDrive*0.92/def.wheelRadius, 6500)*0.5;
     }
-    // traction limit: tires can only put down as much force as grip allows
+    // Axle loads include longitudinal weight transfer. Only driven axles
+    // contribute to the available launch traction (FWD / RWD / AWD).
     const Wt=def.mass*g;
-    const tractionMax=mu*Wt*(def.drive==='awd'?0.95:0.6)*(boostOn?1.1:1);
+    const L=Math.max(0.1,def.wheelbase), a=L*0.47, b=L*0.53;
+    const transfer=clamp(-this.ax*def.mass*0.45/L, -0.32*Wt, 0.32*Wt);
+    const Fzf=Math.max(0.1*Wt, Wt*b/L+transfer);
+    const Fzr=Math.max(0.1*Wt, Wt*a/L-transfer);
+    const drivenLoad=def.drive==='awd' ? Wt*0.95 : (def.drive==='fwd' ? Fzf : Fzr);
+    const tractionMax=mu*drivenLoad*(boostOn?1.1:1);
     if(driveForce>tractionMax) driveForce=tractionMax; else if(driveForce<-tractionMax) driveForce=-tractionMax;
     const cda=(st.power*0.82)/(0.5*1.2*Math.pow(def.topSpeed,3));
     const dragF=0.5*1.2*cda*fwd*Math.abs(fwd);
@@ -2033,14 +2044,10 @@ class CarPhysics {
     if(brake>0.01 && Math.abs(fwd)>0.4) brakeF=Math.min(brake*st.brake, maxBrake)*Math.sign(fwd);
     let handF=0;
     if(input.handbrake && Math.abs(fwd)>0.4) handF=Math.min(0.42*st.brake, maxBrake*0.85)*Math.sign(fwd);
-    // tire model
-    const L=def.wheelbase, a=L*0.47, b=L*0.53;
+    // Tire model
     const fx=-Math.sin(this.yaw), fz=-Math.cos(this.yaw);
     const lx=-Math.cos(this.yaw), lz=Math.sin(this.yaw);
     const vf=this.vx*fx+this.vz*fz, vl=this.vx*lx+this.vz*lz;
-    const W=def.mass*g;
-    const transfer=clamp(-this.ax*def.mass*0.45/L, -0.32*W, 0.32*W);
-    const Fzf=Math.max(0.1*W, W*b/L+transfer), Fzr=Math.max(0.1*W, W*a/L-transfer);
     const absV=Math.max(Math.abs(vf),1.6);
     const alphaF=Math.atan2(vl+this.omega*a, absV) - this.steer*(vf>=0?1:-1);
     const alphaR=Math.atan2(vl-this.omega*b, absV);
@@ -2085,6 +2092,7 @@ class CarPhysics {
 /* ---------- player ---------- */
 const player = { phys:null, mesh:null, def:null, custom:null, headlight:null, headTarget:null };
 function spawnPlayerCar(){
+  playerPhysicsAccumulator=0;
   if(player.mesh){ scene.remove(player.mesh.group); disposeCarMesh(player.mesh); player.mesh=null; }
   const cs=currentCarState(); const def=VEHICLE_BY_ID[cs.id];
   player.def=def; player.custom=cs;
@@ -2169,6 +2177,9 @@ function resolveTrafficCollisions(p){
     }
   }
 }
+let playerPhysicsAccumulator=0;
+const PLAYER_PHYSICS_STEP=1/60;
+const PLAYER_PHYSICS_MAX_STEPS=6;
 function updatePlayer(dt){
   const p=player.phys; if(!p) return;
   const input={
@@ -2181,11 +2192,18 @@ function updatePlayer(dt){
     shiftDown:Input.wasPressed('shiftDown')
   };
   const envR={ wet:env.wet, fuelEnabled:save.settings.fuel, transmission:save.settings.transmission };
-  const steps=2, h=dt/steps;
-  for(let i=0;i<steps;i++){
-    p.step(h, input, envR);
+  playerPhysicsAccumulator=Math.min(
+    playerPhysicsAccumulator+dt,
+    PLAYER_PHYSICS_STEP*PLAYER_PHYSICS_MAX_STEPS
+  );
+  let steps=0;
+  while(playerPhysicsAccumulator+1e-8>=PLAYER_PHYSICS_STEP && steps<PLAYER_PHYSICS_MAX_STEPS){
+    const stepInput=steps===0 ? input : {...input,shiftUp:false,shiftDown:false};
+    p.step(PLAYER_PHYSICS_STEP, stepInput, envR);
     resolveStaticCollisions(p);
     resolveTrafficCollisions(p);
+    playerPhysicsAccumulator-=PLAYER_PHYSICS_STEP;
+    steps++;
   }
   syncPlayerMesh(dt);
   // stats
@@ -2642,7 +2660,7 @@ function makeRaceAI(route, lane, startOffset, targetSpeed, color){
   const def=pick([VEHICLE_BY_ID.aero, VEHICLE_BY_ID.kaze, VEHICLE_BY_ID.vanguard]);
   const cs=defaultCarState(def.id); cs.paint='#'+color.toString(16).padStart(6,'0'); cs.spoiler=2;
   const mesh=buildCarMesh(def, cs, {simple:true}).group; scene.add(mesh);
-  return { loop, s:(total-9-startOffset*7)%total, speed:0, mesh, finished:false, finishTime:0, progress:0, def, x:undefined, z:undefined };
+  return { loop, s:4+startOffset*7, speed:0, mesh, finished:false, finishTime:0, progress:4+startOffset*7, def, x:undefined, z:undefined };
 }
 function clearRaceAI(ev){
   if(!ev || !ev.ai) return;
@@ -2664,9 +2682,11 @@ function startActivity(id){
     const tx=sm.x+sm.nx*car.loop.lane, tz=sm.z+sm.nz*car.loop.lane;
     if(dist2(tx,tz,act.x,act.z) < 70*70){ car.s=(car.s + car.loop.length*0.07)%car.loop.length; car.stun=0; car.speed=car.loop.speed*0.5; }
   }
-  const ev={ id, act, timer:0, timeLeft:0, checkpoints:[], index:0, score:0, stage:0, maxSpeed:0, driftTime:0, ai:[], pos:1, resultStats:[] };
+  const ev={ id, act, timer:0, timeLeft:0, checkpoints:[], index:0, score:0, stage:0, maxSpeed:0, driftTime:0, ai:[], pos:1, resultStats:[], playerFinished:false, playerFinishTime:0, finishWait:0 };
   if(id==='street_race'){
     ev.checkpoints=[{x:480,z:0,r:24},{x:480,z:480,r:24},{x:-480,z:480,r:24},{x:-480,z:-480,r:24},{x:0,z:-480,r:24},{x:0,z:0,r:28}];
+    // Checkpoint fractions follow their actual distance along the race route, not equal-sized sixths.
+    ev.checkpointProgress=[0.125,0.25,0.5,0.75,0.875,1];
     const route=[[0,0],[160,0],[320,0],[480,0],[480,160],[480,320],[480,480],[320,480],[160,480],[0,480],[-160,480],[-320,480],[-480,480],[-480,320],[-480,160],[-480,0],[-480,-160],[-480,-320],[-480,-480],[-320,-480],[-160,-480],[0,-480],[0,-320],[0,-160],[0,0]];
     ev.ai=[makeRaceAI(route, 0, 0, 27, 0x2f6fb5), makeRaceAI(route, 0, 1, 25.5, 0xd4a017)];
   } else if(id==='time_trial'){
@@ -2742,8 +2762,16 @@ function updateEvent(dt){
       toast('Checkpoint <b>'+ev.index+' / '+ev.checkpoints.length+'</b>');
     }
     let pos=1;
-    for(const ai of ev.ai){ if(ai.finished || ai.progress > ev.index*0.42) pos++; }
+    const playerProgress=ev.playerFinished ? 1 : (ev.index>0 ? ev.checkpointProgress[ev.index-1] : 0);
+    for(const ai of ev.ai){
+      const aiProgress=ai.progress/ai.loop.length;
+      if(ai.finished || aiProgress>playerProgress) pos++;
+    }
     ev.pos=pos;
+    if(ev.playerFinished){
+      ev.finishWait+=dt;
+      if(ev.ai.every(ai=>ai.finished) || ev.finishWait>=45){ finalizeRace(); return; }
+    }
   } else if(ev.id==='time_trial' || ev.id==='mountain'){
     const cp=ev.checkpoints[ev.index];
     if(cp && dist2(p.x,p.z,cp.x,cp.z)<cp.r*cp.r){
@@ -2768,9 +2796,20 @@ function updateEvent(dt){
   updateActivityHUD();
 }
 function finishRace(){
-  const ev=game.event; if(!ev) return;
+  const ev=game.event; if(!ev || ev.playerFinished) return;
+  ev.playerFinished=true;
+  ev.playerFinishTime=ev.timer;
+  ev.finishWait=0;
+  if(ev.ai.every(ai=>ai.finished)){ finalizeRace(); return; }
+  toast('Finish line crossed. Waiting for the other racers…');
+  updateActivityHUD();
+}
+function finalizeRace(){
+  const ev=game.event; if(!ev || !ev.playerFinished) return;
   let pos=1;
-  for(const ai of ev.ai){ if(ai.finished && ai.finishTime<=ev.timer) pos++; }
+  for(const ai of ev.ai){
+    if(ai.finished && ai.finishTime<=ev.playerFinishTime) pos++;
+  }
   ev.pos=pos;
   const reward = pos===1 ? 2500 : pos===2 ? 1300 : 700;
   save.stats.races++; if(pos===1) save.stats.racesWon++;
@@ -3676,6 +3715,7 @@ async function init(){
 }
 
 function teleport(x,z,yaw){
+  playerPhysicsAccumulator=0;
   const p=player.phys; yaw=yaw||0;
   p.x=x; p.z=z; p.yaw=yaw; p.vx=0; p.vz=0; p.omega=0; p.steer=0; p.gear=1; p.shiftTimer=0; p.reverseTimer=0; p.y=groundY(x,z);
   cam.pos.set(x+Math.sin(yaw)*7, p.y+2.6, z+Math.cos(yaw)*7); cam.look.set(x, p.y+1, z);
